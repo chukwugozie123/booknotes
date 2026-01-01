@@ -26,6 +26,14 @@ router.get(
 );
 router.get("/dashboard", ensureAuth, authController.dashboard);
 router.get("/logout", ensureAuth, authController.logout)
+// import { getForgotPassword, postForgotPassword, getResetPassword, postResetPassword } from "../controllers/authController.js";
+
+router.get("/forgot-password", authController.getForgotPassword);
+router.post("/forgot-password", authController.postForgotPassword);
+router.get("/reset-password/:token", authController.getResetPassword);
+router.post("/reset-password/:token", authController.postResetPassword);
+
+// router.get("/forgot-password", authController.forgotPassword);
 // router.post("/login", bookController.AuthLogin);
 
 module.exports = router;

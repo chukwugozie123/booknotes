@@ -9,6 +9,8 @@ exports.homepage = async (req, res) => {
     res.render("home.ejs", { 
       book: result.rows , 
       user: req.user });
+
+      console.log(result.rows)
   } catch (error) {
     console.error(error);
     res.render("home.ejs", { book: [], error: "Something went wrong." });
@@ -80,69 +82,165 @@ exports.newBook = (req, res) => {
   res.render("new.ejs");
 };
 
+// // Add new book
+// exports.addBooks = async (req, res) => {
+//   const { title, author, isbn, rating, date_read, notes } = req.body;
+
+//   try {
+//     const response = await axios.get(
+//       `https://openlibrary.org/search.json?title=${encodeURIComponent(title)}`
+//     );
+//     const results = response.data.docs;
+
+//     if (!results || results.length === 0) {
+//       return res.render("new.ejs", { error: "No book found from OpenLibrary." });
+//     }
+
+//     const book = results[0];
+
+//     // Try to fetch description
+//     let description = null;
+//     if (book.key) {
+//       try {
+//         const detailRes = await axios.get(`https://openlibrary.org${book.key}.json`);
+//         description = detailRes.data.description
+//           ? (typeof detailRes.data.description === "string"
+//               ? detailRes.data.description
+//               : detailRes.data.description.value)
+//           : null;
+//       } catch (err) {
+//         console.warn("No description found for this book");
+//       }
+//     }
+
+//     const apiTitle = (book.title || "").toLowerCase();
+//     const apiAuthor = (book.author_name?.[0] || "").toLowerCase();
+//     const apiIsbn = (book.isbn?.[0] || "").toLowerCase();
+
+//     const userTitle = (title || "").toLowerCase();
+//     const userAuthor = (author || "").toLowerCase();
+//     const userIsbn = (isbn || "").toLowerCase();
+
+//     const isExactMatch =
+//       apiTitle === userTitle && apiAuthor === userAuthor && apiIsbn === userIsbn;
+
+//     const finalTitle = isExactMatch ? title : book.title || title;
+//     const finalAuthor = isExactMatch
+//       ? author
+//       : book.author_name
+//       ? book.author_name[0]
+//       : author;
+//     const finalIsbn = isExactMatch ? isbn : book.isbn ? book.isbn[0] : isbn;
+
+//     const user_id = req.user.id;  // from passport
+//     console.log(user_id)
+
+//     await db.query(
+//       `INSERT INTO books (title, author, rating, date_read, notes, isbn, description,  uploaded_by) 
+//        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+//       [finalTitle, finalAuthor, rating, date_read, notes, finalIsbn, description, user_id,]
+//     );
+
+//     res.redirect("/dashboard");
+//   } catch (error) {
+//     console.error("Error creating book:", error.message);
+//     res.render("new.ejs", { error: "Something went wrong while saving book." });
+//   }
+// };
+
+
+
+
+// helper: retry logic
+async function fetchWithRetry(url, retries = 3, delay = 1000) {
+  try {
+    return await axios.get(url, { timeout: 5000 });
+  } catch (err) {
+    if (retries === 0) throw err;
+    await new Promise(res => setTimeout(res, delay));
+    return fetchWithRetry(url, retries - 1, delay);
+  }
+}
+
 // Add new book
 exports.addBooks = async (req, res) => {
   const { title, author, isbn, rating, date_read, notes } = req.body;
 
-  try {
-    const response = await axios.get(
-      `https://openlibrary.org/search.json?title=${encodeURIComponent(title)}`
-    );
-    const results = response.data.docs;
+  let matchedBook = null;
+  let description = null;
+  let coverImage = null;
 
-    if (!results || results.length === 0) {
-      return res.render("new.ejs", { error: "No book found from OpenLibrary." });
+  try {
+    const searchRes = await fetchWithRetry(
+      `https://openlibrary.org/search.json?title=${encodeURIComponent(title)}&author=${encodeURIComponent(author)}`
+    );
+
+    const results = searchRes.data.docs || [];
+
+    // best match: title + author
+    matchedBook =
+      results.find(b => {
+        const t = (b.title || "").toLowerCase();
+        const a = (b.author_name?.[0] || "").toLowerCase();
+        return t === title.toLowerCase() && a === author.toLowerCase();
+      }) || results[0];
+
+    // cover image (preferred: cover_i)
+    if (matchedBook?.cover_i) {
+      coverImage = `https://covers.openlibrary.org/b/id/${matchedBook.cover_i}-L.jpg`;
     }
 
-    const book = results[0];
-
-    // Try to fetch description
-    let description = null;
-    if (book.key) {
+    // description
+    if (matchedBook?.key) {
       try {
-        const detailRes = await axios.get(`https://openlibrary.org${book.key}.json`);
-        description = detailRes.data.description
-          ? (typeof detailRes.data.description === "string"
-              ? detailRes.data.description
-              : detailRes.data.description.value)
-          : null;
-      } catch (err) {
-        console.warn("No description found for this book");
+        const detailRes = await fetchWithRetry(
+          `https://openlibrary.org${matchedBook.key}.json`
+        );
+
+        const desc = detailRes.data.description;
+        description =
+          typeof desc === "string"
+            ? desc
+            : desc?.value || null;
+      } catch {
+        console.warn("Description unavailable");
       }
     }
+  } catch (err) {
+    console.warn("OpenLibrary unavailable, saving manual data");
+  }
 
-    const apiTitle = (book.title || "").toLowerCase();
-    const apiAuthor = (book.author_name?.[0] || "").toLowerCase();
-    const apiIsbn = (book.isbn?.[0] || "").toLowerCase();
+  // prefer ISBN-13
+  const apiIsbn13 = matchedBook?.isbn?.find(i => i.length === 13);
 
-    const userTitle = (title || "").toLowerCase();
-    const userAuthor = (author || "").toLowerCase();
-    const userIsbn = (isbn || "").toLowerCase();
+  const finalTitle = matchedBook?.title || title;
+  const finalAuthor = matchedBook?.author_name?.[0] || author;
+  const finalIsbn = apiIsbn13 || isbn || null;
 
-    const isExactMatch =
-      apiTitle === userTitle && apiAuthor === userAuthor && apiIsbn === userIsbn;
+  const user_id = req.user.id;
 
-    const finalTitle = isExactMatch ? title : book.title || title;
-    const finalAuthor = isExactMatch
-      ? author
-      : book.author_name
-      ? book.author_name[0]
-      : author;
-    const finalIsbn = isExactMatch ? isbn : book.isbn ? book.isbn[0] : isbn;
-
-    const user_id = req.user.id;  // from passport
-    console.log(user_id)
-
+  try {
     await db.query(
-      `INSERT INTO books (title, author, rating, date_read, notes, isbn, description,  uploaded_by) 
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [finalTitle, finalAuthor, rating, date_read, notes, finalIsbn, description, user_id,]
+      `INSERT INTO books 
+       (title, author, rating, date_read, notes, isbn, description, cover_image, uploaded_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [
+        finalTitle,
+        finalAuthor,
+        rating,
+        date_read,
+        notes,
+        finalIsbn,
+        description,
+        coverImage,
+        user_id,
+      ]
     );
 
     res.redirect("/dashboard");
-  } catch (error) {
-    console.error("Error creating book:", error.message);
-    res.render("new.ejs", { error: "Something went wrong while saving book." });
+  } catch (dbErr) {
+    console.error("DB error:", dbErr.message);
+    res.render("new.ejs", { error: "Failed to save book." });
   }
 };
 
